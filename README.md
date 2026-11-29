@@ -24,6 +24,8 @@ We use **only audited, standard primitives** — no home-rolled ciphers or hashe
 | [`@noble/hashes`](https://github.com/paulmillr/noble-hashes) | scrypt, PBKDF2-SHA256, SHA-256, HMAC-SHA256 |
 | `tweetnacl-util` | base64 / UTF-8 codecs |
 
+Our encryption uses open, widely used libraries, and our own encryption code is public. It has not been independently audited.
+
 ---
 
 ## Run it
