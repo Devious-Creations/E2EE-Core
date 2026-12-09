@@ -7,6 +7,10 @@
 //
 // The scanner proves it is not blind: it must have seen the named files, and a
 // self-check feeds it small sources that must (and must not) be flagged.
+//
+// Limit: this is a text scan, not a parser. It does not understand regular-
+// expression literals, so a regex containing a quote or `/*` can hide what
+// follows it. It guards against an accidental import, not a deliberate one.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,14 +30,10 @@ const PRIMITIVES_SPECIFIERS = [
   'tweetnacl-util',
 ];
 // Forbidden outside src/primitives.js (Math.random is forbidden everywhere).
-const FORBIDDEN_OUTSIDE = [
-  'Math.random',
-  'getRandomValues',
-  'globalThis.crypto',
-  'crypto.subtle',
-  'node:crypto',
-  'require(',
-];
+const FORBIDDEN_OUTSIDE = ['getRandomValues', 'randomUUID', 'getBuiltinModule', 'require('];
+// Any mention of the platform `crypto` object or module in code (not comments):
+// crypto.subtle, crypto.randomUUID(), globalThis['crypto'], 'node:crypto', ...
+const CRYPTO_WORD = /\bcrypto\b/;
 
 // One left-to-right pass: drops `//` and `/* */` comments, keeps string and
 // template literal contents (specifiers live in strings) and respects escapes, so
@@ -104,6 +104,7 @@ function scan(file, source) {
     for (const needle of FORBIDDEN_OUTSIDE) {
       if (code.includes(needle)) problems.push(`${file}: contains '${needle}'`);
     }
+    if (CRYPTO_WORD.test(code)) problems.push(`${file}: mentions 'crypto' in code`);
   }
   if (code.includes('Math.random')) problems.push(`${file}: contains 'Math.random'`);
   return { specifiers: [...specifiers], problems };
@@ -114,7 +115,7 @@ function listJsFiles(dir) {
   for (const entry of readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
     const rel = `${dir}/${entry.name}`;
     if (entry.isDirectory()) out.push(...listJsFiles(rel));
-    else if (entry.name.endsWith('.js')) out.push(rel);
+    else if (/\.[cm]?js$/.test(entry.name)) out.push(rel);
   }
   return out.sort();
 }
@@ -130,6 +131,10 @@ test('self-check: the scanner flags what it must and ignores comments', () => {
   assert.ok(flagged('const m = await import(`tweetnacl`);'), 'backtick quotes');
   assert.ok(flagged('const m = await import(name);'), 'non-literal dynamic import');
   assert.ok(flagged("const x = require('tweetnacl');"), 'require');
+  assert.ok(flagged('const id = crypto.randomUUID();'), 'the global crypto object');
+  assert.ok(flagged("const id = globalThis['crypto'].randomUUID();"), 'crypto reached by a string key');
+  assert.ok(flagged("const c = process.getBuiltinModule('crypto');"), 'a built-in module lookup');
+  assert.ok(flagged('const b = globalThis.crypto.getRandomValues(new Uint8Array(8));'), 'getRandomValues');
   assert.ok(
     flagged("// it's a comment with an apostrophe\nimport nacl from 'tweetnacl';"),
     'an apostrophe in a comment does not hide the next line',

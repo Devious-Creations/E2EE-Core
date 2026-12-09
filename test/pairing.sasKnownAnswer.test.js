@@ -91,8 +91,10 @@ test('library number equals the reference on real handshakes, both ends', async 
     joinerId: 'FEDCBA98-7654-4321-8FED-CBA987654321',
   });
 
-  let differsWhenSwapped = false;
-  for (const { code, initiatorId, joinerId } of runs) {
+  let keySwapDiffers = false;
+  let idSwapDiffers = false;
+  let sawLeadingZero = false;
+  const check = async ({ code, initiatorId, joinerId }) => {
     const { rA, rB, initiatorPub, joinerPub } = await handshakeWithKeys(code, initiatorId, joinerId);
     assert.ok(initiatorPub && joinerPub, `public keys captured for ${code}`);
     assert.notEqual(initiatorPub, joinerPub);
@@ -101,10 +103,20 @@ test('library number equals the reference on real handshakes, both ends', async 
     assert.equal(rA.sas, expected, `initiator number for ${code}`);
     assert.equal(rB.sas, expected, `joiner number for ${code}`);
 
-    const swappedKeys = referenceSas(code, initiatorId, joinerId, joinerPub, initiatorPub);
-    const swappedIds = referenceSas(code, joinerId, initiatorId, initiatorPub, joinerPub);
-    if (swappedKeys !== expected || swappedIds !== expected) differsWhenSwapped = true;
+    if (referenceSas(code, initiatorId, joinerId, joinerPub, initiatorPub) !== expected) keySwapDiffers = true;
+    if (referenceSas(code, joinerId, initiatorId, initiatorPub, joinerPub) !== expected) idSwapDiffers = true;
+    if (expected.startsWith('0')) sawLeadingZero = true;
+  };
+  for (const run of runs) await check(run);
+
+  // About one number in ten starts with 0. Keep pairing until one turns up, so the
+  // left-padding to six digits is checked on every run of this test, not by luck.
+  for (let i = 0; !sawLeadingZero && i < 300; i++) {
+    await check({ code: `PAD${i}-0000`, initiatorId: randomUUID(), joinerId: randomUUID() });
   }
+  assert.ok(sawLeadingZero, 'a number with a leading zero was compared');
+
   // The reference is order-sensitive (asserted once across all runs, not per run).
-  assert.ok(differsWhenSwapped, 'swapping keys or ids must change the number at least once');
+  assert.ok(keySwapDiffers, 'swapping the two public keys must change the number at least once');
+  assert.ok(idSwapDiffers, 'swapping the two ids must change the number at least once');
 });
