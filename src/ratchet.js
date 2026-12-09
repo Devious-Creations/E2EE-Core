@@ -249,7 +249,8 @@ export function createRatchet(keyStore) {
   /**
    * Encrypt an envelope under the next key of our sending chain.
    * The advanced chain state is persisted BEFORE returning, so a message key is
-   * never reused even if the send itself fails afterwards.
+   * never reused even if the send itself fails afterwards. A payload that
+   * cannot be serialised rejects before any state is written.
    * @param {Object} envelope - JSON-serializable plaintext
    * @param {{ sharedKey: string, channelName: string, selfId: string }} session
    * @returns {Promise<{ ctr: number, nonce: string, ciphertext: string }>}
@@ -260,12 +261,13 @@ export function createRatchet(keyStore) {
       const ctr = state.send.ctr;
       const { mk, nextCk } = await stepChain(state.send.ck);
 
+      const plainBytes = await primitives.encodeUTF8(JSON.stringify(envelope));
+
       await writeState(session.selfId, session.channelName, {
         ...state,
         send: { ctr: ctr + 1, ck: nextCk },
       });
 
-      const plainBytes = await primitives.encodeUTF8(JSON.stringify(envelope));
       const { nonce, ciphertext } = await primitives.encryptSecretbox(plainBytes, mk);
       return {
         ctr,
