@@ -1146,20 +1146,38 @@ export function createPairing({ keyStore, transport } = {}) {
    * NOTE (dropped app coupling): the app also cleared the stored relay keypair,
    * the per-channel last-seen cursor, and the ratchet state. Those live in the
    * relay/transport layer, not this crypto core.
+   *
+   * Attempts every delete it can; a failure never stops the later attempts.
+   * The stored list is the only index to the `pairing_key_<id>` slots (the
+   * KeyStore cannot enumerate), so it is deleted only when it was read AND
+   * every key it lists was deleted; otherwise it stays for a later call.
+   * Resolves only when everything is gone, else rejects with the FIRST error.
    */
   async function clearPairing() {
     return withPairingsLock(async () => {
-      const pairings = await readPairingsUnlocked();
-      for (const p of pairings) {
-        await secureDelete(`pairing_key_${p.id}`);
-      }
-      await secureDelete('relay_pairings');
-      await secureDelete('relay_active_partner');
+      let failed = false;
+      let firstError;
+      const attempt = async (step) => {
+        try {
+          await step();
+        } catch (err) {
+          if (!failed) firstError = err;
+          failed = true;
+        }
+      };
+      let pairings = [];
+      await attempt(async () => {
+        pairings = await readPairingsUnlocked();
+      });
+      for (const p of pairings) await attempt(() => secureDelete(`pairing_key_${p.id}`));
+      if (!failed) await attempt(() => secureDelete('relay_pairings'));
+      await attempt(() => secureDelete('relay_active_partner'));
 
       // Also clean up any remaining legacy keys.
-      await secureDelete('relay_partner_id');
-      await secureDelete('relay_shared_key');
-      await secureDelete('relay_channel_name');
+      await attempt(() => secureDelete('relay_partner_id'));
+      await attempt(() => secureDelete('relay_shared_key'));
+      await attempt(() => secureDelete('relay_channel_name'));
+      if (failed) throw firstError;
     });
   }
 
