@@ -94,16 +94,24 @@ password handling that the shipping app does not make.
 ## Invariants — the ratchet mechanics
 
 **Receiver state persists only after a successful decrypt**
-(`src/ratchet.js:280-281, 339-343`). A forged or garbage counter walks the
+(`src/ratchet.js:283, 341-344`). A forged or garbage counter walks the
 chain forward in memory, fails to authenticate, and is discarded without
 writing anything — so an attacker who cannot produce a valid `secretbox` tag
 cannot advance or corrupt the receive chain, no matter how many bogus
 messages they send.
 
-**Sender state persists *before* the send.** `ratchetEncrypt` writes the
-advanced chain state before returning the ciphertext
-(`src/ratchet.js:257-276`), so a message key is never reused even if the
-actual transport send afterward fails.
+**Sender state persists *before* the message key is used, and only after the
+envelope serialises.** `ratchetEncrypt` (`src/ratchet.js:258-278`) serialises
+the caller's envelope first, then persists the advanced chain state, then
+encrypts under the message key and returns the ciphertext. A payload that
+cannot be serialised (a BigInt, a circular object, a throwing `toJSON`, an
+`undefined` envelope) rejects with no counter spent; otherwise each such call
+would burn a counter with nothing sent, and the partner rejects a forward jump
+above `MAX_SKIP`, so 2,001 of them would leave the partner unable to open
+anything this side sends until a re-pair (the other direction keeps working).
+A failure after the persist (the encrypt itself, or
+the transport send) still spends the counter, by design, so a message key is
+never reused.
 
 **A write-through in-memory cache (`_lastGood`) makes a transient `KeyStore`
 read failure distinguishable from "no state stored."** `readState` throws on
@@ -116,7 +124,7 @@ channel until re-pair. This mirrors the DEK-gate pattern in
 
 **A tombstoned channel refuses to silently re-derive.** `clearRatchetState`
 replaces surviving chain state with a fingerprinted tombstone rather than
-bare-deleting it (`src/ratchet.js:353-375`); `loadState` then refuses to
+bare-deleting it (`src/ratchet.js:349-377`); `loadState` then refuses to
 re-derive fresh chains for the *same* root key (`src/ratchet.js:210-234`).
 Without this, a stale in-memory copy of `K_pair` held elsewhere in the
 consuming application could resurrect a chain that a purge/unpair was meant
@@ -161,7 +169,7 @@ a channel name for a different pair than `selfId`/`session` implies gets a
 hard failure here, not a silently wrong chain.
 
 **Forward jumps are capped by `MAX_SKIP` (2000)** (`src/ratchet.js:61`,
-`315-317`) independently of `MAX_SKIPPED_KEYS` — this bounds CPU spent
+`317-319`) independently of `MAX_SKIPPED_KEYS` — this bounds CPU spent
 walking the chain forward per message, not storage. A counter more than 2000
 ahead of `recv.next` is rejected outright rather than accepted and then
 partially cached.
