@@ -31,6 +31,9 @@ specifically so a MITM cannot grind its own keypair after seeing the other
 side's public key to force a matching SAS (`src/pairing.js:34-38,
 566-569`).
 
+`test/pairing.sasKnownAnswer.test.js` pins the SAS formula with a fixed
+vector and checks that both ends of real handshakes match it.
+
 ## Out-of-band commitment delivery (QR path) — board #233
 
 The wire commit alone cannot authenticate anything: it travels over the same

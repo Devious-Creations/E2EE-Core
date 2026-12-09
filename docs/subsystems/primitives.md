@@ -23,7 +23,10 @@ Everything else in this repo imports `./primitives.js` and nothing else for
 crypto — no module reaches into `tweetnacl`/`@noble/hashes` directly. That
 means a second opinion on "are the primitives used correctly" only has to
 review this one file, and swapping a library later (or adding a platform
-seam) touches one file rather than six.
+seam) touches one file rather than six. `test/cryptoImports.test.js` enforces
+the boundary by scanning every file under `src/` and `adapters/`, and
+`test/nonceUniqueness.test.js` checks that no two nonces repeat across every
+sealing function.
 
 ## Decisions worth recording
 
