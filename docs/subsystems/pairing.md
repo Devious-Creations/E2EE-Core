@@ -457,13 +457,13 @@ not valid JSON, or is valid JSON but not an array, reads as empty
 `clearPairing` can still delete the slot. **`clearPairing` attempts every
 delete and never reports a wipe that did not finish.** The `KeyStore` cannot
 enumerate slots, so `relay_pairings` is the only index to the
-`pairing_key_<id>` slots. A failing delete therefore never stops the later
+`pairing_key_<id>` slots. A failing delete never stops the later
 attempts, and the list is deleted only when it was read AND every key it
 lists was deleted; otherwise it stays untouched so a later `clearPairing` can
 find the keys that are left. `relay_active_partner` and the three legacy slots
 are attempted whatever happened before. If anything failed it rejects at the
-end with the first error, unwrapped, and resolves only when everything is
-gone. Failing to read the list (key store or legacy migration threw) is a
+end with the first error, unwrapped, and resolves only when every delete was
+attempted and succeeded. Failing to read the list (key store or legacy migration threw) is a
 different case from a list that reads but does not parse, which counts as
 empty; every other reader still rejects on an unreadable list
 (`clearPairing`, `src/pairing.js:1156-1182`). **Trust is committed at

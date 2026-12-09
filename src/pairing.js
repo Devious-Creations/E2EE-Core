@@ -1151,7 +1151,7 @@ export function createPairing({ keyStore, transport } = {}) {
    * The stored list is the only index to the `pairing_key_<id>` slots (the
    * KeyStore cannot enumerate), so it is deleted only when it was read AND
    * every key it lists was deleted; otherwise it stays for a later call.
-   * Resolves only when everything is gone, else rejects with the FIRST error.
+   * Resolves only when every attempted delete succeeded, else rejects with the FIRST error.
    */
   async function clearPairing() {
     return withPairingsLock(async () => {

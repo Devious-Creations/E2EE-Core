@@ -174,11 +174,54 @@ test('clearPairing: an unreadable stored list rejects, deletes no key slot and n
 
   assert.ok(!removed.includes('relay_pairings'), 'the list delete was never attempted');
   assert.ok(!removed.some((k) => k.startsWith('pairing_key_')), 'no pairing key delete was attempted');
+  assert.ok(removed.includes('relay_active_partner'), 'the recorder is live: the active partner delete was seen');
   assert.ok(await isGone(base, 'relay_active_partner'), 'active partner removed');
   assert.ok(await isGone(base, 'relay_shared_key'), 'legacy shared key gone');
   assert.ok(await isGone(base, 'relay_channel_name'), 'legacy channel name gone');
   for (const id of ids) assert.notEqual(await base.getItem(`pairing_key_${id}`), null, `key ${id} kept`);
   assert.notEqual(await base.getItem('relay_pairings'), null, 'the list is kept');
+});
+
+test('clearPairing: a failing delete of the stored list rejects, keeps the list and still clears the rest', async () => {
+  const { base, keyStore, faults } = makeStore();
+  const controller = makeController(keyStore);
+  const ids = await storePairings(controller, 2);
+  await seedLegacySharedAndChannel(base);
+  const boom = new Error('simulated list delete failure');
+  faults.removeItem.set('relay_pairings', boom);
+  faults.on = true;
+
+  await assert.rejects(
+    () => controller.clearPairing(),
+    (err) => err === boom,
+  );
+
+  for (const id of ids) assert.ok(await isGone(base, `pairing_key_${id}`), `key ${id} gone`);
+  assert.notEqual(await base.getItem('relay_pairings'), null, 'the list could not be deleted and is still there');
+  assert.ok(await isGone(base, 'relay_active_partner'), 'active partner gone');
+  assert.ok(await isGone(base, 'relay_shared_key'), 'legacy shared key gone');
+  assert.ok(await isGone(base, 'relay_channel_name'), 'legacy channel name gone');
+});
+
+test('clearPairing: a failing legacy-slot delete rejects after everything else is gone', async () => {
+  const { base, keyStore, faults } = makeStore();
+  const controller = makeController(keyStore);
+  const ids = await storePairings(controller, 2);
+  await seedLegacySharedAndChannel(base);
+  const boom = new Error('simulated legacy delete failure');
+  faults.removeItem.set('relay_shared_key', boom);
+  faults.on = true;
+
+  await assert.rejects(
+    () => controller.clearPairing(),
+    (err) => err === boom,
+  );
+
+  for (const id of ids) assert.ok(await isGone(base, `pairing_key_${id}`), `key ${id} gone`);
+  assert.ok(await isGone(base, 'relay_pairings'), 'list gone');
+  assert.ok(await isGone(base, 'relay_active_partner'), 'active partner gone');
+  assert.ok(await isGone(base, 'relay_channel_name'), 'the legacy slot after the failing one is gone');
+  assert.notEqual(await base.getItem('relay_shared_key'), null, 'the slot that could not be deleted is still there');
 });
 
 test('clearPairing pin: happy path with three pairings resolves and leaves nothing', async () => {
