@@ -199,3 +199,84 @@ test('clearRatchetState on a channel with no state leaves nothing behind', async
   const w = await createRatchet(store).ratchetEncrypt({ n: 0 }, aliceSession);
   assert.equal(w.ctr, 0);
 });
+
+// ── A payload that cannot be serialised must not spend a send counter ────────
+
+test('an envelope holding a BigInt rejects and the next good send is still ctr 0', async () => {
+  const { aliceSession } = await pairing();
+  const alice = createRatchet(createMemoryKeyStore());
+
+  await assert.rejects(() => alice.ratchetEncrypt({ n: 1n }, aliceSession), TypeError);
+  const wire = await alice.ratchetEncrypt({ n: 0 }, aliceSession);
+  assert.equal(wire.ctr, 0, 'a rejected send leaves the counter unspent');
+});
+
+test('an envelope whose toJSON throws rejects and persists nothing', async () => {
+  const { aliceSession } = await pairing();
+  const store = createMemoryKeyStore();
+  const alice = createRatchet(store);
+
+  const hostile = {
+    toJSON() {
+      throw new Error('boom');
+    },
+  };
+  await assert.rejects(() => alice.ratchetEncrypt(hostile, aliceSession), /boom/);
+
+  // A fresh instance reads only what was persisted; nothing may have been.
+  const wire = await createRatchet(store).ratchetEncrypt({ n: 0 }, aliceSession);
+  assert.equal(wire.ctr, 0);
+});
+
+test('a circular envelope rejects and the counter is unchanged', async () => {
+  const { aliceSession } = await pairing();
+  const alice = createRatchet(createMemoryKeyStore());
+
+  const loop = {};
+  loop.self = loop;
+  await assert.rejects(() => alice.ratchetEncrypt(loop, aliceSession), TypeError);
+  const wire = await alice.ratchetEncrypt({ n: 0 }, aliceSession);
+  assert.equal(wire.ctr, 0);
+});
+
+test('an undefined envelope rejects and the counter is unchanged', async () => {
+  const { aliceSession } = await pairing();
+  const alice = createRatchet(createMemoryKeyStore());
+
+  await assert.rejects(() => alice.ratchetEncrypt(undefined, aliceSession), /expected string/);
+  const wire = await alice.ratchetEncrypt({ n: 0 }, aliceSession);
+  assert.equal(wire.ctr, 0);
+});
+
+test('thousands of rejected sends do not break the pairing', async () => {
+  const { aliceSession, bobSession } = await pairing();
+  const alice = createRatchet(createMemoryKeyStore());
+  const bob = createRatchet(createMemoryKeyStore());
+
+  const w0 = await alice.ratchetEncrypt({ n: 0 }, aliceSession);
+  assert.equal(w0.ctr, 0);
+  assert.deepEqual(await bob.ratchetDecrypt(w0, bobSession), { n: 0 });
+
+  for (let i = 0; i < MAX_SKIP + 1; i++) {
+    await assert.rejects(() => alice.ratchetEncrypt({ n: 1n }, aliceSession), TypeError);
+  }
+
+  const w1 = await alice.ratchetEncrypt({ n: 1 }, aliceSession);
+  assert.equal(w1.ctr, 1, 'no counter was spent by the rejected sends');
+  assert.deepEqual(await bob.ratchetDecrypt(w1, bobSession), { n: 1 });
+});
+
+test('a key store that cannot persist makes the send reject (no wire object without a stored counter)', async () => {
+  const { aliceSession } = await pairing();
+  const inner = createMemoryKeyStore();
+  const failing = {
+    getItem: (key) => inner.getItem(key),
+    removeItem: (key) => inner.removeItem(key),
+    async setItem() {
+      throw new Error('disk full');
+    },
+  };
+  const alice = createRatchet(failing);
+
+  await assert.rejects(() => alice.ratchetEncrypt({ n: 0 }, aliceSession), /disk full/);
+});
