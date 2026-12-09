@@ -457,7 +457,19 @@ single-partner slots migrated once on first read
 (`migrateLegacyPairing`, `src/pairing.js:928-956`). A stored list that is
 not valid JSON, or is valid JSON but not an array, reads as empty
 (`readPairingsUnlocked`), so every reader and mutator fails closed and
-`clearPairing` can still delete the slot. **Trust is committed at
+`clearPairing` can still delete the slot. **`clearPairing` attempts every
+delete and never reports a wipe that did not finish.** The `KeyStore` cannot
+enumerate slots, so `relay_pairings` is the only index to the
+`pairing_key_<id>` slots. A failing delete never stops the later
+attempts, and the list is deleted only when it was read AND every key it
+lists was deleted; otherwise it stays untouched so a later `clearPairing` can
+find the keys that are left. `relay_active_partner` and the three legacy slots
+are attempted whatever happened before. If anything failed it rejects at the
+end with the first error, unwrapped, and resolves only when every delete was
+attempted and succeeded. Failing to read the list (key store or legacy migration threw) is a
+different case from a list that reads but does not parse, which counts as
+empty; every other reader still rejects on an unreadable list
+(`clearPairing`, `src/pairing.js:1156-1182`). **Trust is committed at
 `storePairing`, not at handshake success** — `performHandshake` resolving
 only means keys are exchanged and confirmed; the caller must still show the
 SAS for explicit human comparison and only then call `storePairing`
@@ -466,7 +478,7 @@ SAS for explicit human comparison and only then call `storePairing`
 **Every `relay_pairings` read-modify-write runs under one lock, keyed by the
 `KeyStore` object, not by controller.** Five mutators —
 `storePairing`, `setPairingDynamicId`, `updatePairingNickname`,
-`removePairing`, and `clearPairing` (`src/pairing.js:1037-1158`) — each read
+`removePairing`, and `clearPairing` (`src/pairing.js:1037-1182`) — each read
 the JSON array → mutate it in memory → write it back; without coordination,
 two of those calls running concurrently against the same store (e.g. a
 background dynamic-id resolve racing a user-triggered nickname rename) can
