@@ -94,7 +94,7 @@ password handling that the shipping app does not make.
 ## Invariants — the ratchet mechanics
 
 **Receiver state persists only after a successful decrypt**
-(`src/ratchet.js:283, 341-343`). A forged or garbage counter walks the
+(`src/ratchet.js:283, 341-344`). A forged or garbage counter walks the
 chain forward in memory, fails to authenticate, and is discarded without
 writing anything — so an attacker who cannot produce a valid `secretbox` tag
 cannot advance or corrupt the receive chain, no matter how many bogus
@@ -107,8 +107,9 @@ encrypts under the message key and returns the ciphertext. A payload that
 cannot be serialised (a BigInt, a circular object, a throwing `toJSON`, an
 `undefined` envelope) rejects with no counter spent; otherwise each such call
 would burn a counter with nothing sent, and the partner rejects a forward jump
-above `MAX_SKIP`, so 2,001 of them would leave the pairing unable to exchange
-messages until a re-pair. A failure after the persist (the encrypt itself, or
+above `MAX_SKIP`, so 2,001 of them would leave the partner unable to open
+anything this side sends until a re-pair (the other direction keeps working).
+A failure after the persist (the encrypt itself, or
 the transport send) still spends the counter, by design, so a message key is
 never reused.
 
