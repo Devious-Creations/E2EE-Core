@@ -31,9 +31,16 @@ import * as primitives from './primitives.js';
 //   Wall-clock is NOT 2/3 though: measured, each block-mix costs ~31% more at a
 //   64 MiB working set than at 32 MiB, so v3 lands ~13% faster than v2 rather
 //   than ~33%. Do not quote the block-mix ratio as a speedup.
-// Recovery codes intentionally stay on the cheap KDF: at ~60 bits of entropy
-// (12 chars x 5 bits/char) they don't need stretching — stretching compensates
-// for LOW-entropy secrets like passwords.
+// Recovery codes stay on the cheap KDF (v1): a code is ~60 bits of entropy
+// (12 chars x 5 bits/char), and redeeming one takes a KDF run for every entry
+// tried, so a memory-hard KDF would cost the user one full run PER ENTRY on a
+// wrong code.
+// That is only sound while the KDF is the ONLY thing a guess can be tested
+// against. A recovery entry therefore holds the wrap and its salt and nothing
+// else derived from the code: every guess costs a full derivation plus an
+// authenticated open. Never store a faster check value (a hash of the code, a
+// lookup tag) next to an entry — it would let an attacker who holds the
+// entries skip the KDF entirely.
 export const KDF_PBKDF2_LEGACY = Object.freeze({ v: 1, algo: 'pbkdf2-sha256', iterations: 10_000 });
 export const KDF_SCRYPT = Object.freeze({ v: 2, algo: 'scrypt', N: 32768, r: 8, p: 3 });
 export const KDF_SCRYPT_V3 = Object.freeze({ v: 3, algo: 'scrypt', N: 65536, r: 8, p: 1 });
@@ -122,52 +129,37 @@ export async function generateRecoveryCodes(count = RECOVERY_CODE_COUNT) {
   return codes;
 }
 
-/**
- * SHA-256 hash a recovery code for lookup, salted with the per-entry KDF salt
- * (which is public anyway) to prevent cross-user precomputation.
- * Input: saltBytes || utf8(normalizedCode).
- * Format change from v0.1: previously unsalted.
- * @param {string} code - raw recovery code (dashes or not)
- * @param {Uint8Array} saltBytes - 32-byte per-entry salt
- */
-async function hashCode(code, saltBytes) {
-  const normalized = code.replace(/-/g, '').toUpperCase();
-  const encoded = new TextEncoder().encode(normalized);
-  const input = new Uint8Array(saltBytes.length + encoded.length);
-  input.set(saltBytes, 0);
-  input.set(encoded, saltBytes.length);
-  const hash = await primitives.sha256Bytes(input);
-  return primitives.encodeBase64(hash);
+/** Canonical form of a recovery code: no dashes, upper case. */
+function normalizeRecoveryCode(code) {
+  return code.replace(/-/g, '').toUpperCase();
 }
 
 /**
  * Build recovery entries: for each code, derive a recovery KEK and wrap the DEK.
- * @returns {Promise<Array<{ hash:string, wrappedDek:string, nonce:string, salt:string }>>}
+ * An entry is the wrap and its salt and nothing else derived from the code —
+ * see the KDF note at the top of this file before adding a field.
+ * @returns {Promise<Array<{ wrappedDek:string, nonce:string, salt:string }>>}
  */
 export async function buildRecoveryEntries(dek, codes) {
   const entries = [];
   for (const code of codes) {
     const salt = await primitives.randomBytes(SALT_LENGTH);
-    const normalized = code.replace(/-/g, '').toUpperCase();
-    // Recovery codes use the cheap KDF on purpose — ~60 bits of entropy needs no stretching.
-    const recoveryKEK = await deriveKEK(normalized, salt, KDF_PBKDF2_LEGACY);
+    const recoveryKEK = await deriveKEK(normalizeRecoveryCode(code), salt, KDF_PBKDF2_LEGACY);
     const { wrappedDek, nonce } = await wrapDEK(dek, recoveryKEK);
-    // hash uses the raw salt bytes (before base64 encoding) — must match unwrapWithRecoveryCode.
-    entries.push({ hash: await hashCode(code, salt), wrappedDek, nonce, salt: await primitives.encodeBase64(salt) });
+    entries.push({ wrappedDek, nonce, salt: await primitives.encodeBase64(salt) });
   }
   return entries;
 }
 
 // ── recovery_keys shape-check (the list is untrusted server input for every
 // consumer of this library) ──
-// The loop below walks the list one PBKDF2 (10k) per entry until it finds a
-// hash match — a non-array turns the loop into a bare TypeError, and an
-// unbounded list turns recovery into a hang rather than an error. Bounds and
-// field names mirror the app-side check (Smaddle-App's
-// recoveryFlow.assertValidRecoveryKeys) so every consumer rejects the same
-// malformed shapes the app already does.
+// The loop below runs one PBKDF2 (10k) per entry until an entry opens — a
+// non-array turns the loop into a bare TypeError, and an unbounded list turns
+// recovery into a hang rather than an error. Only the three fields the unwrap
+// uses are checked; any other field on an entry is ignored and never read
+// (entries written by earlier versions carry a `hash` field).
 const MAX_RECOVERY_ENTRIES = 20;
-const RECOVERY_ENTRY_FIELDS = ['hash', 'wrappedDek', 'nonce', 'salt'];
+const RECOVERY_ENTRY_FIELDS = ['wrappedDek', 'nonce', 'salt'];
 const MIN_ENTRY_FIELD_LENGTH = 16;
 const MAX_ENTRY_FIELD_LENGTH = 256;
 
@@ -192,22 +184,72 @@ export function assertValidRecoveryKeys(entries) {
   }
 }
 
+/** One macrotask turn, so a host can paint or report progress between two KDF runs. */
+function yieldToEventLoop() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 /**
- * Find and use a recovery code to unwrap the DEK.
- * @returns {Promise<{ dek: Uint8Array, matchIndex: number }>}
- * @throws {Error} if `entries` fails the shape-check, or if no matching entry found
+ * Wrap and reopen a throwaway key once. Run before a loop that reads a failed
+ * open as "not this entry": if a crypto module cannot load or run, that
+ * surfaces here as its own error instead of being reported as a wrong code.
  */
-export async function unwrapWithRecoveryCode(code, entries) {
+async function assertWrapRoundTrips() {
+  const probe = new Uint8Array(DEK_LENGTH);
+  const { wrappedDek, nonce } = await wrapDEK(probe, probe);
+  await unwrapDEK(wrappedDek, nonce, probe);
+}
+
+/**
+ * Use a recovery code to unwrap the DEK. No entry says which code it belongs
+ * to, so each entry is tried in turn: derive the recovery KEK under that
+ * entry's salt and attempt the authenticated open. The first entry that opens
+ * is the match; the wrap's authentication tag is the only test of a code.
+ * A wrong code costs one KDF run per entry (bounded by the shape-check).
+ *
+ * Only a failure that belongs to ONE entry moves on to the next: a salt, nonce
+ * or wrap that does not decode, and an open that fails. A KDF or crypto module
+ * that cannot run is never read as a wrong code — it throws as itself.
+ * @param {string} code - recovery code, dashes or not
+ * @param {unknown} entries - the `recovery_keys` list as received
+ * @param {(tried: number, total: number) => void} [onProgress] - called after
+ *   each entry that did not open; an error it throws is ignored
+ * @returns {Promise<{ dek: Uint8Array, matchIndex: number }>}
+ * @throws {Error} if `entries` fails the shape-check; `Invalid recovery code`
+ *   if no entry opens (that includes a right code whose own entry is damaged)
+ */
+export async function unwrapWithRecoveryCode(code, entries, onProgress) {
   assertValidRecoveryKeys(entries);
+  const normalized = normalizeRecoveryCode(code);
+  await assertWrapRoundTrips();
   for (let i = 0; i < entries.length; i++) {
-    const salt = await primitives.decodeBase64(entries[i].salt);
-    const codeHash = await hashCode(code, salt);
-    if (entries[i].hash === codeHash) {
-      const normalized = code.replace(/-/g, '').toUpperCase();
-      const recoveryKEK = await deriveKEK(normalized, salt, KDF_PBKDF2_LEGACY);
-      const dek = await unwrapDEK(entries[i].wrappedDek, entries[i].nonce, recoveryKEK);
-      return { dek, matchIndex: i };
+    let salt = null;
+    try {
+      salt = await primitives.decodeBase64(entries[i].salt);
+    } catch {
+      // A salt that is not base64: a damaged entry, not a wrong code.
     }
+    let dek = null;
+    if (salt) {
+      // Outside any catch on purpose: a KDF that cannot run must surface.
+      const recoveryKEK = await deriveKEK(normalized, salt, KDF_PBKDF2_LEGACY);
+      try {
+        dek = await unwrapDEK(entries[i].wrappedDek, entries[i].nonce, recoveryKEK);
+      } catch {
+        // Not this entry: a wrong code fails the authenticated open, and a
+        // damaged wrap or nonce fails to decode or has the wrong length. The
+        // next entry is still tried, so one bad entry cannot hide a good one.
+      }
+    }
+    if (dek) return { dek, matchIndex: i };
+    if (onProgress) {
+      try {
+        onProgress(i + 1, entries.length);
+      } catch {
+        // A progress display must never cost the user their recovery.
+      }
+    }
+    if (i < entries.length - 1) await yieldToEventLoop();
   }
   throw new Error('Invalid recovery code');
 }

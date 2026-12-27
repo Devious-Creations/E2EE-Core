@@ -93,7 +93,12 @@ in one process (that is exactly what the tests do).
   the next successful password unwrap.
 - **Recovery codes** (8 codes, 12 chars from a 32-symbol confusable-free
   alphabet ≈ 60 bits each) wrap the DEK via a cheaper KDF (**PBKDF2**-SHA256,
-  10k).
+  10k). A recovery entry is the wrap, its nonce and its salt — no hash of the
+  code and no lookup tag — so the only way to test a guessed code is a full
+  KDF run plus the authenticated open. Recovery tries each entry in turn.
+  Entries written before this version also carry a `hash` of salt and code;
+  they still open, but they stay open to a fast guess until whoever stores
+  them deletes that field. This library does not rewrite stored entries.
 - **K_pair** comes from the interactive **pairing handshake**: an ephemeral
   X25519 exchange authenticated out-of-band by a **Short Authentication String**.
   It is both the one-time delivery key for K_shared and the **root of the relay
@@ -222,7 +227,8 @@ normally.
 4. **KDF parameters** — is scrypt N=2¹⁶/r=8/p=1 (~64 MiB) an appropriate 2025
    choice for a phone, including on low-end Android where that is one
    contiguous allocation? Are the recovery-code entropy (~60 bits) and
-   PBKDF2-10k defensible?
+   PBKDF2-10k defensible, given that a recovery entry stores nothing faster
+   to test a guess against than the wrap itself?
 5. **Nonce hygiene** — every `secretbox` nonce is a fresh 24 random bytes; is
    there any path where a nonce could be reused under a fixed key?
 6. **The sealed-box construction** — `sealBox` is `crypto_box_seal` rebuilt from
