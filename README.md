@@ -12,7 +12,9 @@
 
 This is the encryption core of an end-to-end-encrypted mobile app: the servers store user data, relationship
 ("dynamic") data, proof images, and relayed messages **only as ciphertext**. The
-keys never leave the users' devices. This package is the code that makes that
+keys never leave the users' devices unwrapped: the pairing key (K_pair) is never sent at
+all, and the account key and each relationship key are stored server-side only
+in wrapped form. This package is the code that makes that
 true — the key hierarchy, the pairing handshake, the message ratchet, and the
 sealing routines — with nothing else.
 
@@ -91,7 +93,7 @@ in one process (that is exactly what the tests do).
   the next successful password unwrap.
 - **Recovery codes** (8 codes, 12 chars from a 32-symbol confusable-free
   alphabet ≈ 60 bits each) wrap the DEK via a cheaper KDF (**PBKDF2**-SHA256,
-  10k) — high entropy needs no stretching.
+  10k).
 - **K_pair** comes from the interactive **pairing handshake**: an ephemeral
   X25519 exchange authenticated out-of-band by a **Short Authentication String**.
   It is both the one-time delivery key for K_shared and the **root of the relay
@@ -177,7 +179,9 @@ normally.
 **What the server (and any network observer) cannot do:**
 - Read the user's backup, the shared relationship data, proof images, or relayed
   message contents. It holds only ciphertext + nonces.
-- Learn the password, the DEK, K_pair, or any K_shared.
+- Learn the DEK, K_pair, or any K_shared from anything this library sends.
+  (The password: see the boundary note under "Key hierarchy". An embedding
+  app's own sign-in may send it.)
 - Silently swap an encrypted grant from one of a user's relationships into
   another (AAD binding rejects it).
 - Machine-in-the-middle a pairing without producing a **mismatched SAS** that the
