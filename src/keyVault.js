@@ -32,8 +32,9 @@ import * as primitives from './primitives.js';
 //   64 MiB working set than at 32 MiB, so v3 lands ~13% faster than v2 rather
 //   than ~33%. Do not quote the block-mix ratio as a speedup.
 // Recovery codes stay on the cheap KDF (v1): a code is ~60 bits of entropy
-// (12 chars x 5 bits/char), and one entry is tried per code per KDF run, so a
-// memory-hard KDF would cost the user one full run PER ENTRY on a wrong code.
+// (12 chars x 5 bits/char), and redeeming one takes a KDF run for every entry
+// tried, so a memory-hard KDF would cost the user one full run PER ENTRY on a
+// wrong code.
 // That is only sound while the KDF is the ONLY thing a guess can be tested
 // against. A recovery entry therefore holds the wrap and its salt and nothing
 // else derived from the code: every guess costs a full derivation plus an
@@ -189,35 +190,66 @@ function yieldToEventLoop() {
 }
 
 /**
+ * Wrap and reopen a throwaway key once. Run before a loop that reads a failed
+ * open as "not this entry": if a crypto module cannot load or run, that
+ * surfaces here as its own error instead of being reported as a wrong code.
+ */
+async function assertWrapRoundTrips() {
+  const probe = new Uint8Array(DEK_LENGTH);
+  const { wrappedDek, nonce } = await wrapDEK(probe, probe);
+  await unwrapDEK(wrappedDek, nonce, probe);
+}
+
+/**
  * Use a recovery code to unwrap the DEK. No entry says which code it belongs
  * to, so each entry is tried in turn: derive the recovery KEK under that
  * entry's salt and attempt the authenticated open. The first entry that opens
  * is the match; the wrap's authentication tag is the only test of a code.
  * A wrong code costs one KDF run per entry (bounded by the shape-check).
+ *
+ * Only a failure that belongs to ONE entry moves on to the next: a salt, nonce
+ * or wrap that does not decode, and an open that fails. A KDF or crypto module
+ * that cannot run is never read as a wrong code — it throws as itself.
  * @param {string} code - recovery code, dashes or not
  * @param {unknown} entries - the `recovery_keys` list as received
  * @param {(tried: number, total: number) => void} [onProgress] - called after
- *   each entry that did not open
+ *   each entry that did not open; an error it throws is ignored
  * @returns {Promise<{ dek: Uint8Array, matchIndex: number }>}
- * @throws {Error} if `entries` fails the shape-check, or if no entry opens
+ * @throws {Error} if `entries` fails the shape-check; `Invalid recovery code`
+ *   if no entry opens (that includes a right code whose own entry is damaged)
  */
 export async function unwrapWithRecoveryCode(code, entries, onProgress) {
   assertValidRecoveryKeys(entries);
   const normalized = normalizeRecoveryCode(code);
+  await assertWrapRoundTrips();
   for (let i = 0; i < entries.length; i++) {
-    let dek = null;
+    let salt = null;
     try {
-      const salt = await primitives.decodeBase64(entries[i].salt);
-      const recoveryKEK = await deriveKEK(normalized, salt, KDF_PBKDF2_LEGACY);
-      dek = await unwrapDEK(entries[i].wrappedDek, entries[i].nonce, recoveryKEK);
+      salt = await primitives.decodeBase64(entries[i].salt);
     } catch {
-      // Not this entry. A wrong code fails the open; a damaged entry (bad
-      // base64, a wrong-length nonce) fails earlier. Either way the next entry
-      // is still tried, so one bad entry cannot hide a good one behind it.
+      // A salt that is not base64: a damaged entry, not a wrong code.
+    }
+    let dek = null;
+    if (salt) {
+      // Outside any catch on purpose: a KDF that cannot run must surface.
+      const recoveryKEK = await deriveKEK(normalized, salt, KDF_PBKDF2_LEGACY);
+      try {
+        dek = await unwrapDEK(entries[i].wrappedDek, entries[i].nonce, recoveryKEK);
+      } catch {
+        // Not this entry: a wrong code fails the authenticated open, and a
+        // damaged wrap or nonce fails to decode or has the wrong length. The
+        // next entry is still tried, so one bad entry cannot hide a good one.
+      }
     }
     if (dek) return { dek, matchIndex: i };
-    if (onProgress) onProgress(i + 1, entries.length);
-    await yieldToEventLoop();
+    if (onProgress) {
+      try {
+        onProgress(i + 1, entries.length);
+      } catch {
+        // A progress display must never cost the user their recovery.
+      }
+    }
+    if (i < entries.length - 1) await yieldToEventLoop();
   }
   throw new Error('Invalid recovery code');
 }

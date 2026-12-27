@@ -93,9 +93,12 @@ in one process (that is exactly what the tests do).
   the next successful password unwrap.
 - **Recovery codes** (8 codes, 12 chars from a 32-symbol confusable-free
   alphabet ≈ 60 bits each) wrap the DEK via a cheaper KDF (**PBKDF2**-SHA256,
-  10k). A stored recovery entry is the wrap, its nonce and its salt — no hash
-  of the code and no lookup tag — so the only way to test a guessed code is a
-  full KDF run plus the authenticated open. Recovery tries each entry in turn.
+  10k). A recovery entry is the wrap, its nonce and its salt — no hash of the
+  code and no lookup tag — so the only way to test a guessed code is a full
+  KDF run plus the authenticated open. Recovery tries each entry in turn.
+  Entries written before this version also carry a `hash` of salt and code;
+  they still open, but they stay open to a fast guess until whoever stores
+  them deletes that field. This library does not rewrite stored entries.
 - **K_pair** comes from the interactive **pairing handshake**: an ephemeral
   X25519 exchange authenticated out-of-band by a **Short Authentication String**.
   It is both the one-time delivery key for K_shared and the **root of the relay
