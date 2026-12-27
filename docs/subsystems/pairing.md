@@ -33,6 +33,10 @@ side's public key to force a matching SAS (`src/pairing.js:34-38,
 
 `test/pairing.sasKnownAnswer.test.js` pins the SAS formula with a fixed
 vector and checks that both ends of real handshakes match it.
+`test/pairing.interception.test.js` puts an attacker between the two ends
+(two complete handshakes under the real ids, the attacker holding both
+keys): on the typed-code path the two SAS values differ, on the QR path the
+joiner aborts before it sends anything.
 
 ## Out-of-band commitment delivery (QR path) — board #233
 
