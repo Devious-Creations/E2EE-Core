@@ -37,31 +37,43 @@ unrecoverable while neither member's DEK is touched
 ## What `keyVault.js` does — and what a caller must not assume
 
 - **`generateDEK`/`generateSharedKey`** are both 32 random bytes from
-  `primitives.randomBytes` (`src/keyVault.js:52-60`) — there is no derivation
+  `primitives.randomBytes` (`src/keyVault.js:58-66`) — there is no derivation
   from anything else; losing the wrapped copy loses the key, full stop.
 - **`deriveKEK`** dispatches on a `kdf` descriptor's `algo` field
-  (`src/keyVault.js:74-82`) and defaults to `CURRENT_KDF` (v3 scrypt). A
+  (`src/keyVault.js:80-88`) and defaults to `CURRENT_KDF` (v3 scrypt). A
   caller unwrapping an existing vault **must** pass that vault's stored `kdf`
   descriptor, not the default — v1/v2 vaults are still accepted for unwrap
-  (`src/keyVault.js:20-24, 37-39`) but only if the caller supplies the
+  (`src/keyVault.js:20-24, 43-45`) but only if the caller supplies the
   matching parameters; `deriveKEK` does not infer which version a wrapped DEK
   used.
 - **`wrapDEK`/`unwrapDEK`/`wrapKeyUnder`/`unwrapKeyUnder`** are all the same
   `secretbox` operation (`wrapKeyUnder` is a thin alias over `wrapDEK`,
-  `src/keyVault.js:220-238`) — a KEK, a recovery-KEK, `K_pair`, and a DEK are
+  `src/keyVault.js:230-248`) — a KEK, a recovery-KEK, `K_pair`, and a DEK are
   all just interchangeable 32-byte wrapping keys to this module. **Neither
   function binds the wrapped payload to any context** (no dynamic id, no
   purpose tag) — that binding, where it matters, is `dynamicKeys.js`'s job via
   `sealing.js`'s AAD-in-plaintext pattern, not this module's.
+- **A recovery entry is `{ wrappedDek, nonce, salt }` and holds no check
+  value derived from its code** (`buildRecoveryEntries`,
+  `src/keyVault.js:142-151`). Nothing in an entry says which code it belongs
+  to, so `unwrapWithRecoveryCode` tries each entry in turn — one KDF run
+  under that entry's salt, then the authenticated open — and the first entry
+  that opens is the match (`src/keyVault.js:204-223`). The wrap's
+  authentication tag is the only test of a code. A failure on one entry (a
+  wrong code, bad base64, a wrong-length nonce) moves on to the next entry
+  rather than aborting, so a damaged entry cannot hide a good one behind it.
+  See the trap below before adding any field to an entry.
 - **`unwrapWithRecoveryCode` requires `assertValidRecoveryKeys` to pass
-  first** (`src/keyVault.js:200-201`) — the `recovery_keys` list is
+  first** (`src/keyVault.js:204-205`) — the `recovery_keys` list is
   characterized as **untrusted server input for every consumer** of this
-  library (`src/keyVault.js:161-163`): an unbounded or malformed list would
+  library (`src/keyVault.js:153-155`): an unbounded or malformed list would
   otherwise turn a `for` loop doing one PBKDF2 (10k) per entry into a hang or
-  a bare `TypeError`. The bounds (`MAX_RECOVERY_ENTRIES = 20`, field-length
-  bounds `src/keyVault.js:169-172`) and field names deliberately mirror the
-  app-side check (`Smaddle-App`'s `recoveryFlow.assertValidRecoveryKeys`) so
-  every consumer of this list rejects the same malformed shapes. **A caller
+  a bare `TypeError`. The bounds are `MAX_RECOVERY_ENTRIES = 20` and the
+  field-length bounds (`src/keyVault.js:160-163`). Only the three fields the
+  unwrap uses are checked; any other field on an entry is ignored and never
+  read (entries written by earlier versions carry a `hash` field, and still
+  open). An embedding app that keeps its own copy of this check must keep it
+  to the same three fields. **A caller
   that fetches `recovery_keys` from storage/network and skips this check is
   not protected by anything inside `unwrapWithRecoveryCode` alone against a
   hang on a hostile or corrupted list** — the guard is in the exported
@@ -71,17 +83,17 @@ unrecoverable while neither member's DEK is touched
   returned `storeDEK`/`loadDEK`/`clearDEK` and
   `storeDynamicSharedKey`/`loadDynamicSharedKey`/`cryptoShredDynamic` do no
   validation of what they're storing — they are opaque `getItem`/`setItem`/
-  `removeItem` pass-throughs (`src/keyVault.js:260-303`). **A missing DEK is
+  `removeItem` pass-throughs (`src/keyVault.js:270-313`). **A missing DEK is
   the caller's problem**: `wrapKeyToMaster`/`unwrapKeyFromMaster` throw `'No
-  master DEK loaded'` if `loadDEK()` returns falsy (`src/keyVault.js:275-284`)
+  master DEK loaded'` if `loadDEK()` returns falsy (`src/keyVault.js:285-294`)
   rather than silently returning `null` — callers must handle that throw, not
   assume these functions degrade gracefully.
 - **`clearAllDynamicKeys` has no enumeration to fall back on** — it can only
-  shred the dynamic ids a caller passes in (`src/keyVault.js:299-301`),
+  shred the dynamic ids a caller passes in (`src/keyVault.js:309-311`),
   because device keychains have no "list all keys" operation. A caller that
   loses track of which dynamic ids exist cannot use this function to find and
   wipe them; it must keep its own list.
-- **`sanitizeStoreKey`** (`src/keyVault.js:241-246`) strips a stored key down
+- **`sanitizeStoreKey`** (`src/keyVault.js:251-256`) strips a stored key down
   to `[A-Za-z0-9._-]` because device keychains (`expo-secure-store`) reject
   other characters. It is a lossy, many-to-one mapping — two different
   `dynamicId`s that sanitize to the same string collide on the same slot.
@@ -212,12 +224,27 @@ distinguishing a DEK-wrapped payload from a `K_pair`-wrapped one at this
 layer — only the AAD `d` field (where dynamicKeys.js adds it) catches a
 context mismatch, and only for dynamic-id, not for wrapping-key identity.
 
-**Recovery codes intentionally use the cheap KDF** (`KDF_PBKDF2_LEGACY`,
-10k iterations, `src/keyVault.js:20-21, 152-153`) — this is correct, not an
-oversight: at ~60 bits of entropy (12 chars × 5 bits/char, confusable-free
-32-symbol alphabet, `src/keyVault.js:44-46`) they don't need memory-hard
-stretching, which exists to compensate for low-entropy secrets like
-passwords. Do not "fix" this by moving recovery codes onto scrypt.
+**Recovery codes use the cheap KDF, and that is only sound while an entry
+carries nothing but the wrap** (`KDF_PBKDF2_LEGACY`, 10k iterations,
+`src/keyVault.js:20-21, 34-43`). A code is ~60 bits of entropy (12 chars × 5
+bits/char, confusable-free 32-symbol alphabet, `src/keyVault.js:50-52`). With
+an entry of `{ wrappedDek, nonce, salt }`, the only way to test a guessed
+code against stored entries is a full KDF run plus the authenticated open.
+Entries written by earlier versions also carried `hash = SHA-256(salt ||
+code)` as a lookup value. That let anyone holding the entries test a guess
+with one hash and skip the KDF entirely, so the field was removed; the
+"~60 bits needs no stretching" reasoning never covered a second, faster
+check value sitting next to the wrap. **Never add a hash of the code, a
+lookup tag or an index hint to an entry.** `test/keyVault.test.js` pins the
+exact field set and sizes of a built entry and fails if one comes back.
+
+The price is that a wrong code costs one KDF run per entry (8 for a full
+set, 20 at the shape-check's bound). That is why the codes are not on
+scrypt — eight 64 MiB runs to refuse one typo — and why the entry loop gives
+the event loop a turn between runs (`src/keyVault.js:186-189, 220`):
+`primitives.pbkdf2` is the synchronous variant, and without the yield a host
+UI would freeze for the whole walk. Do not move recovery codes onto scrypt
+without also changing how the matching entry is found.
 
 ## Deliberately not done
 
