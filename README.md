@@ -86,8 +86,10 @@ in one process (that is exactly what the tests do).
   (v3: N=2¹⁶, r=8, p=1 — memory-hard, ~64 MiB). Only the *wrapped* DEK is stored
   server-side; this library never transmits the password or the unwrapped DEK.
   (Boundary note: an app embedding this core may still send that same password
-  to its auth provider during ordinary account sign-in — ours does — so the
-  guarantee here covers the vault key path, not an app's whole auth flow.) Vaults
+  to its auth provider during ordinary account sign-in — ours does today — so the
+  guarantee here covers the vault key path, not an app's whole auth flow.
+  [`signIn.js`](./src/signIn.js) derives a separate value to send instead; it
+  helps only an app that uses it and stops sending the password.) Vaults
   written under v1 (PBKDF2-10k) or v2 (scrypt N=2¹⁵/r=8/p=3, ~32 MiB) still
   open — the stored `kdf` descriptor says which — and are re-wrapped at v3 on
   the next successful password unwrap.
@@ -115,6 +117,7 @@ in one process (that is exactly what the tests do).
 | --- | --- |
 | [`primitives.js`](./src/primitives.js) | The thin, platform-agnostic wrapper over the audited libraries. Everything else is built from this. |
 | [`keyVault.js`](./src/keyVault.js) | DEK generation, scrypt/PBKDF2 KEK derivation, DEK wrap/unwrap, recovery codes, and per-relationship key storage (via `KeyStore`). |
+| [`signIn.js`](./src/signIn.js) | A sign-in value to send to an auth service instead of the password, derived in the same scrypt run as the KEK so that the service cannot derive the KEK from it. Pure. |
 | [`sealing.js`](./src/sealing.js) | Authenticated encryption of a JSON object or a raw blob under a 32-byte key (the backup and proof-image sealing), plus sealed boxes to a published X25519 public key. Pure. |
 | [`dynamicKeys.js`](./src/dynamicKeys.js) | Provisioning K_shared between two paired members, **with AAD binding** (see below). |
 | [`pairing.js`](./src/pairing.js) | The interactive X25519 handshake + SAS that produces K_pair, over an untrusted `Transport`. |
