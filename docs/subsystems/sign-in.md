@@ -16,11 +16,15 @@ only" does not help against a party that is handed the password.
 ## The construction
 
 ```
-salt  = SHA-256('e2ee-core-sign-in-salt-v1|' + email)
+salt  = SHA-256('e2ee-core-sign-in-salt-v1|' + context + '|' + email)
 out   = scrypt(password, salt, N=2^16, r=8, p=1, 64 bytes)
 KEK   = out[0..32]
 value = 'Dc1.' + base64url(HMAC-SHA256(out[32..64], 'e2ee-core-sign-in-value-v1'))
 ```
+
+`context` is a fixed name for the app or service, such as its domain. Without it
+two apps using this library would get the same value and the same KEK for one
+person who reuses a password, and either service could sign in at the other.
 
 Only `value` is sent. `deriveSignIn` also returns `kek`, `salt` and `kdf`: an app
 that writes its vault with that salt and descriptor opens it with that `kek`, so
@@ -34,14 +38,15 @@ that knows nothing of this module opens it through `deriveKEK` as before.
   over its half. This has to hold even when the vault carries this module's salt,
   because the salt is stored by the server and a hostile server can choose it.
 - **A guess costs one full scrypt run** whether it is tested against the value,
-  against the service's stored hash of it, or against the wrapped DEK. A cheaper
+  against the service's stored hash of it, or against the DEK of a vault at v3. (A
+  vault still at v1 or v2 is cheaper to guess against until it is re-wrapped.) A cheaper
   value would become the easiest place to test guesses.
 
 ## What does not
 
 - **The salt is public and predictable.** It follows from the email address, so
   work against one address can be prepared before any theft. It cannot be shared
-  between addresses. The alternative is a salt lookup before sign-in, which tells
+  between addresses or between contexts. The alternative is a salt lookup before sign-in, which tells
   strangers which addresses are registered (or needs decoys) and lets the server
   choose the salt.
 - **The value is itself a credential.** Whoever holds it can sign in as the user;
@@ -54,7 +59,7 @@ that knows nothing of this module opens it through `deriveKEK` as before.
 
 ## Traps
 
-**The parameters, both labels and the prefix are frozen.** The value is the
+**The parameters, both labels, the prefix and an app's context are frozen.** The value is the
 account's credential: any change locks every existing account out. That is why
 `SIGN_IN_KDF` names v3 and not `CURRENT_KDF`. A KDF re-tune needs a new version
 here, with a way to move accounts over. `test/signIn.test.js` pins two full values
@@ -70,4 +75,10 @@ lower-case some letters differently, and a second spelling would be a second
 credential. An app with such accounts has to keep them on its old sign-in.
 
 **The password is taken as typed**, exactly as `deriveKEK` takes it: no Unicode
-normalisation, so the two cannot disagree about what the password was.
+normalisation, so the two cannot disagree about what the password was. The price:
+an accented letter typed as one character and as letter plus accent are two
+different passwords, as they already are for the vault. Half a surrogate pair is
+refused (`SIGN_IN_PASSWORD_UNSUPPORTED`), because encoders treat it differently.
+
+**The tests run on Node only.** An app on another JavaScript engine should check
+the two pinned values from `test/signIn.test.js` on that engine before it ships.

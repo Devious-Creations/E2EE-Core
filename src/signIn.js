@@ -4,7 +4,7 @@
 // that receives the password can also derive the KEK. This module splits the two
 // on the device:
 //
-//   email ──sha256(label)──▶ salt
+//   context + email ──sha256(label)──▶ salt
 //   password + salt ──scrypt(v3), 64 bytes──▶ [ first 32: KEK ][ last 32: auth key ]
 //   auth key ──HMAC(label)──▶ sign-in value   ← the only thing that is sent
 //
@@ -28,6 +28,9 @@ export const SIGN_IN_VALUE_LABEL = 'e2ee-core-sign-in-value-v1';
 // later KDF re-tune must not change it. Different parameters need a new version
 // here and a way to move accounts over.
 export const SIGN_IN_KDF = KDF_SCRYPT_V3;
+
+// The name of the app or service. No '|', which separates it from the address.
+const CONTEXT = /^[a-z0-9.-]{1,64}$/;
 
 // Satisfies a service that wants upper case, lower case, a digit and a symbol.
 const VALUE_PREFIX = 'Dc1.';
@@ -54,11 +57,27 @@ export function normalizeSignInEmail(email) {
 /**
  * The salt for an email address. Public by nature: it is needed before sign-in.
  * @param {string} email
+ * @param {string} context - see `deriveSignIn`
  * @returns {Promise<Uint8Array>} 32 bytes
  */
-export async function signInSalt(email) {
-  const label = SIGN_IN_SALT_LABEL + normalizeSignInEmail(email);
-  return primitives.sha256Bytes(await primitives.encodeUTF8(label));
+export async function signInSalt(email, context) {
+  if (typeof context !== 'string' || !CONTEXT.test(context)) {
+    throw new Error('A sign-in context (a-z, 0-9, dot, hyphen; at most 64) is required');
+  }
+  const input = `${SIGN_IN_SALT_LABEL}${context}|${normalizeSignInEmail(email)}`;
+  return primitives.sha256Bytes(await primitives.encodeUTF8(input));
+}
+
+// Half of a surrogate pair has no UTF-8 form. Encoders differ in what they do with
+// one, so the same password could give two credentials on two phones.
+function assertEncodable(password) {
+  try {
+    encodeURIComponent(password);
+  } catch {
+    const err = new Error('This password contains a broken character');
+    err.code = 'SIGN_IN_PASSWORD_UNSUPPORTED';
+    throw err;
+  }
 }
 
 /**
@@ -69,14 +88,18 @@ export async function signInSalt(email) {
  *
  * @param {string} password - as typed, exactly as `deriveKEK` takes it
  * @param {string} email
+ * @param {string} context - a fixed name for the app or service, e.g. its domain.
+ *   It keeps one person's value and KEK different between two apps that use this
+ *   library with the same address and password. Frozen once accounts exist.
  * @param {(fraction: number) => void} [onProgress]
  * @returns {Promise<{ signInValue: string, kek: Uint8Array, salt: Uint8Array, kdf: object }>}
  */
-export async function deriveSignIn(password, email, onProgress) {
+export async function deriveSignIn(password, email, context, onProgress) {
   if (typeof password !== 'string' || password.length === 0) {
     throw new Error('A password is required to derive a sign-in value');
   }
-  const salt = await signInSalt(email);
+  assertEncodable(password);
+  const salt = await signInSalt(email, context);
   const { N, r, p } = SIGN_IN_KDF;
   const out = await primitives.scrypt(password, salt, { N, r, p, dkLen: 2 * HALF }, onProgress);
   const kek = out.slice(0, HALF);
