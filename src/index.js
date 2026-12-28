@@ -9,6 +9,7 @@
 
 export * as primitives from './primitives.js';
 export * as keyVault from './keyVault.js';
+export * as signIn from './signIn.js';
 export * as sealing from './sealing.js';
 export * as dynamicKeys from './dynamicKeys.js';
 export * as ratchet from './ratchet.js';
